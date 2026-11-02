@@ -18,9 +18,9 @@ type settingsState struct {
 	addRoot    string
 	addTplName string // display name of the selected path template site
 
-	threadsStr  string // display value of the chunk-count combobox ("1".."8")
+	threadsStr string // display value of the chunk-count combobox ("1".."8")
 	cacheBytes int64  // bytes currently held in the download cache
-	cacheCount int    // number of resumable sidecars on disk
+	cacheCount int    // all download records, including retained entries
 	clearOpen  bool   // confirm-clear-cache modal
 }
 
@@ -461,28 +461,28 @@ func (a *App) clearCacheModal(c *ui.Context) {
 	})
 }
 
-// refreshCacheStats recomputes the on-disk cache size and sidecar count. It
-// runs on a background goroutine (walking the cache root can be slow with
-// multi-GB partials) and repaints when done.
+// refreshCacheStats reads metadata and sizes without reading payload contents.
+// Settings fields stay on the UI thread.
 func (a *App) refreshCacheStats() {
-	a.async(func() {
-		n, _ := cacheSize()
-		entries, _ := scanResumables()
-		a.settings.cacheBytes = n
-		a.settings.cacheCount = len(entries)
-	})
+	a.settings.cacheBytes, a.settings.cacheCount, _ = cacheStats()
 }
 
 // doClearCache terminates any active download and wipes the cache root.
 func (a *App) doClearCache() {
-	if d := a.activeDownload(); d != nil {
-		d.Cancel()
-	}
 	if d := a.currentDownload(); d != nil {
 		d.Cancel()
 	}
-	_, _, _ = clearCache()
+	if _, _, err := clearCache(); err != nil {
+		a.toastNow("dl.err.cache", err.Error())
+		a.refreshCacheStats()
+		return
+	}
+	if d := a.currentDownload(); d != nil && d.Status() != DLDone {
+		a.clearDownload()
+	}
 	a.resumables = nil
+	a.stalePrompt, a.staleOpen = nil, false
+	a.keptStale = map[string]bool{}
 	a.settings.cacheBytes = 0
 	a.settings.cacheCount = 0
 	a.settings.clearOpen = false

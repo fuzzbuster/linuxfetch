@@ -160,32 +160,9 @@ func newApp() *App {
 	if v, err := aria2cAvailable(); err == nil {
 		a.aria2cVersion = v
 	}
-	// Discover partial downloads left in the cache dir by a previous run,
-	// then drop any whose final ISO already exists in the save folder.
+	// A same-named, same-sized ISO does not prove this cache was published.
 	a.resumables, _ = scanResumables()
-	a.cleanupCompletedResumables()
 	return a
-}
-
-// cleanupCompletedResumables drops resumables whose final ISO is already
-// present in the save folder with the exact expected size (the user finished
-// the download out-of-band, or a previous run renamed it into place without
-// clearing the sidecar). Their .part and sidecar are removed.
-func (a *App) cleanupCompletedResumables() {
-	if len(a.resumables) == 0 {
-		return
-	}
-	kept := a.resumables[:0]
-	for _, e := range a.resumables {
-		dest := filepath.Join(a.uiSel.saveDir, e.Meta.Filename)
-		if st, err := os.Stat(dest); err == nil && e.Meta.Total > 0 && st.Size() == e.Meta.Total {
-			os.Remove(e.PartPath)
-			os.Remove(e.MetaPath)
-			continue
-		}
-		kept = append(kept, e)
-	}
-	a.resumables = kept
 }
 
 // openSettings switches to the settings page.

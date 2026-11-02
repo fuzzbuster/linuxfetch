@@ -184,7 +184,11 @@ func (a *App) staleSwitch(c *ui.Context) {
 	ui.Modal(c, &a.staleOpen, func() {
 		ui.Column(c).Padding(18).Gap(12).Width(440).Children(func() {
 			ui.Text(c, T("stale.title")).FontSize(15).Bold()
-			ui.Text(c, Tf("stale.message", sp.pct)).FontSize(12).TextColor(t.TextMuted)
+			message := Tf("stale.message", sp.pct)
+			if sp.entry.Problem != "" {
+				message = T(sp.entry.Problem)
+			}
+			ui.Text(c, message).FontSize(12).TextColor(t.TextMuted)
 			ui.Text(c, Tf("stale.oldUrl", truncateURL(sp.entry.Meta.URL, 60))).
 				Font("monospace").FontSize(11).TextColor(t.TextMuted).MaxLines(2).Ellipsis("…")
 			ui.Text(c, Tf("stale.newUrl", truncateURL(sp.newURL, 60))).

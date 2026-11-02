@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 )
 
@@ -12,14 +13,19 @@ import (
 // in the per-user cache dir (not the user's save dir) so a crash never leaves
 // a stray partial file cluttering the Downloads folder.
 type resumeMeta struct {
-	URL           string    `json:"url"`
-	Total         int64     `json:"total"`
-	Done          int64     `json:"done"`
-	SHA256        string    `json:"sha256"`
-	DistroID      string    `json:"distroID"`
-	Filename      string    `json:"filename"`
-	StartedAt     time.Time `json:"startedAt"`
-	LastHeartbeat time.Time `json:"lastHeartbeat"`
+	Version       int               `json:"version,omitempty"`
+	CacheID       string            `json:"cacheID,omitempty"`
+	Destination   string            `json:"destination,omitempty"`
+	Segments      []downloadSegment `json:"segments,omitempty"`
+	Staging       string            `json:"staging,omitempty"`
+	URL           string            `json:"url"`
+	Total         int64             `json:"total"`
+	Done          int64             `json:"done"`
+	SHA256        string            `json:"sha256"`
+	DistroID      string            `json:"distroID"`
+	Filename      string            `json:"filename"`
+	StartedAt     time.Time         `json:"startedAt"`
+	LastHeartbeat time.Time         `json:"lastHeartbeat"`
 	// Kept marks an entry whose source URL changed and the user chose to keep
 	// the stale partial on disk (rather than discard it). scanResumables
 	// skips these so they never re-prompt or auto-attach; the settings page's
@@ -32,6 +38,7 @@ type resumeEntry struct {
 	Meta     resumeMeta
 	PartPath string // <cacheRoot>/<distro>/<filename>.part
 	MetaPath string // <cacheRoot>/<distro>/<filename>.json
+	Problem  string // i18n key when the payload cannot be resumed safely
 }
 
 // cacheDirOverride redirects the cache root (tests set it to t.TempDir()).
@@ -62,7 +69,14 @@ func metaPath(distroID, filename string) string {
 }
 
 func saveMeta(m *resumeMeta) error {
-	p := metaPath(m.DistroID, m.Filename)
+	name := m.Filename
+	if m.CacheID != "" {
+		name = m.CacheID
+	}
+	return writeMeta(metaPath(m.DistroID, name), m)
+}
+
+func writeMeta(p string, m *resumeMeta) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
@@ -70,7 +84,22 @@ func saveMeta(m *resumeMeta) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, b, 0o644)
+	f, err := os.CreateTemp(filepath.Dir(p), ".checkpoint-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), p)
 }
 
 func loadMeta(p string) (*resumeMeta, error) {
@@ -85,10 +114,8 @@ func loadMeta(p string) (*resumeMeta, error) {
 	return m, nil
 }
 
-// scanResumables walks the cache root and returns every sidecar that still
-// has a matching .part file. Sidecars marked Kept (user chose to keep a
-// stale entry) are skipped, as are orphan sidecars with no .part next to
-// them. A missing cache root yields an empty list, not an error.
+// scanResumables discovers both single-file and segmented payloads. Progress
+// comes from disk; a heartbeat's byte count is never a resume offset.
 func scanResumables() ([]resumeEntry, error) {
 	root, err := cacheDir()
 	if err != nil {
@@ -120,12 +147,23 @@ func scanResumables() ([]resumeEntry, error) {
 				continue
 			}
 			part := p[:len(p)-len(".json")] + ".part"
-			if _, err := os.Stat(part); err != nil {
+			store := storageFromEntry(resumeEntry{Meta: *m, PartPath: part, MetaPath: p})
+			if !store.hasPayload() {
 				continue // orphan sidecar
 			}
-			out = append(out, resumeEntry{Meta: *m, PartPath: part, MetaPath: p})
+			done, err := store.progress()
+			problem := ""
+			if err != nil {
+				problem = "dl.cacheUnsafe"
+			} else {
+				m.Done = done
+			}
+			out = append(out, resumeEntry{Meta: *m, PartPath: part, MetaPath: p, Problem: problem})
 		}
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Meta.LastHeartbeat.After(out[j].Meta.LastHeartbeat)
+	})
 	return out, nil
 }
 
@@ -136,35 +174,70 @@ func clearCache() (int64, int, error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	var bytes int64
-	count := 0
-	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
+	bytes, count, err := cacheStats()
+	if err != nil {
+		return 0, 0, err
+	}
+	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if os.IsNotExist(err) {
 			return nil
 		}
-		bytes += info.Size()
-		if filepath.Ext(path) == ".json" {
-			count++
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() && filepath.Ext(path) == ".json" {
+			if m, err := loadMeta(path); err == nil {
+				s := storageFromEntry(resumeEntry{Meta: *m, MetaPath: path})
+				return s.removeStaging()
+			}
 		}
 		return nil
 	})
+	if err != nil {
+		return 0, 0, err
+	}
 	err = os.RemoveAll(root)
 	return bytes, count, err
 }
 
 // cacheSize returns the total bytes under the cache root (0 when absent).
 func cacheSize() (int64, error) {
+	bytes, _, err := cacheStats()
+	return bytes, err
+}
+
+// cacheStats includes retained records, legacy chunks, and tracked staging
+// files, even when they are not eligible for automatic resumption.
+func cacheStats() (int64, int, error) {
 	root, err := cacheDir()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	var bytes int64
-	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
+	count := 0
+	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
 			return nil
 		}
 		bytes += info.Size()
+		if filepath.Ext(path) == ".json" {
+			count++
+			if m, err := loadMeta(path); err == nil {
+				s := storageFromEntry(resumeEntry{Meta: *m, MetaPath: path})
+				if s.validStaging() {
+					if st, err := os.Stat(m.Staging); err == nil {
+						bytes += st.Size()
+					}
+				}
+			}
+		}
 		return nil
 	})
-	return bytes, nil
+	return bytes, count, err
 }

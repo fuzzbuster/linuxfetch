@@ -2,11 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -45,40 +41,39 @@ func (s DLStatus) String() string {
 	return ""
 }
 
-// invalidator requests a UI repaint from any goroutine. ui.Services
-// implements it; tests use a no-op.
+// invalidator requests a UI repaint from any goroutine.
 type invalidator interface{ Invalidate() }
 
-// Download downloads one ISO with pause/resume support and, when the
-// source provides a SHA-256, verifies the file after completion. Partial
-// data lives in the per-user cache dir (see resume.go), not the save dir,
-// so a crash leaves no stray .part in the user's Downloads folder and the
-// transfer can resume across app restarts.
+// Download transfers one ISO. Storage owns its identity, fixed layout,
+// checkpoint, and publication; connection count only controls concurrency.
 type Download struct {
-	mu       sync.Mutex
-	svc      invalidator
-	URL      string
-	Name     string
-	Dest     string // final file path (in saveDir)
-	Part     string // partial file path (in cacheRoot/distro/)
-	SHA      string // expected SHA-256 ("" = skip verification)
-	distroID string
-	threads  int // parallel Range connections (1 = single connection)
+	mu        sync.Mutex
+	lifecycle sync.Mutex
+	svc       invalidator
+	URL       string
+	Name      string
+	Dest      string
+	Part      string
+	SHA       string
+	distroID  string
+	threads   int
+	storage   *downloadStorage
 
 	Total    int64
 	Done     int64
-	Speed    float64 // bytes/second (smoothed)
+	Speed    float64
 	status   DLStatus
-	errKey   string // i18n key of the failure message; args in errArgs
+	errKey   string
 	errArgs  []any
 	verified *bool
 
 	cancel context.CancelFunc
-	done   chan struct{} // closed when the current run() returns
+	done   chan struct{} // closed after all writes and checkpoint saves finish
 
-	lastT     time.Time
-	lastDone  int64
-	lastPaint time.Time
+	lastT          time.Time
+	lastDone       int64
+	lastPaint      time.Time
+	lastCheckpoint time.Time
 }
 
 func newDownload(img Image, saveDir string, svc invalidator, distroID string) *Download {
@@ -89,26 +84,25 @@ func newDownload(img Image, saveDir string, svc invalidator, distroID string) *D
 	if distroID == "" {
 		distroID = "misc"
 	}
+	dest := filepath.Join(saveDir, name)
+	store := newDownloadStorage(distroID, name, img.URL, img.SHA256, dest, img.Size)
 	return &Download{
-		svc:      svc,
-		URL:      img.URL,
-		Name:     name,
-		Dest:     filepath.Join(saveDir, name),
-		Part:     partPath(distroID, name),
-		SHA:      img.SHA256,
-		Total:    img.Size,
-		distroID: distroID,
-		threads:  4,
+		svc: svc, URL: img.URL, Name: name, Dest: dest, Part: store.part,
+		SHA: img.SHA256, Total: img.Size, distroID: distroID, threads: 4, storage: store,
 	}
 }
 
-// removeCacheArtifacts deletes the partial file and its sidecar. Called on a
-// successful finalize (the .part has been renamed into place, so only the
-// sidecar lingers) and on a checksum mismatch (the partial is corrupt and a
-// retry must start clean).
-func (d *Download) removeCacheArtifacts() {
-	os.Remove(d.Part)
-	os.Remove(metaPath(d.distroID, d.Name))
+func restoreDownload(e resumeEntry, img Image, saveDir string, svc invalidator) *Download {
+	d := newDownload(img, saveDir, svc, e.Meta.DistroID)
+	d.storage = storageFromEntry(e)
+	d.Part, d.Total = e.PartPath, e.Meta.Total
+	if e.Meta.Destination != "" {
+		d.Dest = e.Meta.Destination
+	}
+	if d.SHA == "" {
+		d.SHA = e.Meta.SHA256
+	}
+	return d
 }
 
 func (d *Download) Status() DLStatus {
@@ -117,8 +111,7 @@ func (d *Download) Status() DLStatus {
 	return d.status
 }
 
-// Err returns the localized failure message, rendered with the language
-// active at call time so switching languages after a failure updates it.
+// Err renders the failure in the language active at call time.
 func (d *Download) Err() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -140,258 +133,144 @@ func (d *Download) progress() (done, total int64, speed float64, status DLStatus
 	return d.Done, d.Total, d.Speed, d.status, d.verified
 }
 
-func (d *Download) setStatus(s DLStatus) {
+// launch installs cancellation and completion handles before starting a writer.
+// A retry also joins the previous run's final checkpoint.
+func (d *Download) launch(resume bool) {
+	d.lifecycle.Lock()
+	defer d.lifecycle.Unlock()
 	d.mu.Lock()
-	d.status = s
+	if (!resume && d.status != DLIdle) || (resume && d.status != DLPaused && d.status != DLError) {
+		d.mu.Unlock()
+		return
+	}
+	previous := d.done
+	d.mu.Unlock()
+	if previous != nil {
+		<-previous
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	d.mu.Lock()
+	d.cancel, d.done = cancel, finished
+	d.status, d.errKey, d.errArgs, d.verified = DLRunning, "", nil, nil
+	d.Speed, d.lastT, d.lastDone = 0, time.Now(), d.Done
 	d.mu.Unlock()
 	d.svc.Invalidate()
+	go d.run(ctx, finished)
 }
 
-// Start begins (or resumes) the transfer in a background goroutine.
-func (d *Download) Start() {
-	d.setStatus(DLRunning)
-	go d.run()
-}
+func (d *Download) Start()  { d.launch(false) }
+func (d *Download) Resume() { d.launch(true) }
 
-// Pause stops the transfer and keeps the partial file. It waits for the
-// running goroutine to exit, so a Resume right after never starts a second
-// writer on the same .part file.
-func (d *Download) Pause() {
+func (d *Download) stop(status DLStatus) {
+	d.lifecycle.Lock()
+	defer d.lifecycle.Unlock()
 	d.mu.Lock()
-	if d.status != DLRunning {
+	if status == DLPaused && d.status != DLRunning && d.status != DLVerifying {
 		d.mu.Unlock()
 		return
 	}
-	d.status = DLPaused
-	cancel := d.cancel
-	c := d.done
-	d.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if d.status != DLDone {
+		d.status = status
 	}
-	if c != nil {
-		<-c
-	}
-	d.svc.Invalidate()
-}
-
-// Resume continues a paused download from its partial file. It also
-// restarts a failed one: when the partial file is still there the transfer
-// resumes (range request), otherwise it starts over.
-func (d *Download) Resume() {
-	d.mu.Lock()
-	switch d.status {
-	case DLPaused, DLError:
-	default:
-		d.mu.Unlock()
-		return
-	}
-	d.errKey, d.errArgs = "", nil
-	if d.status == DLError {
-		if _, err := os.Stat(d.Part); err != nil && d.Done > 0 {
-			// Partial file is gone (renamed or removed): start over.
-			d.Done, d.Total = 0, 0
-		}
-	}
-	if d.status == DLPaused && d.Total > 0 && d.Done >= d.Total {
-		// The transfer actually completed just before the pause: finish the
-		// file instead of asking the server for a range past its end.
-		d.status = DLVerifying
-		d.mu.Unlock()
-		d.svc.Invalidate()
-		go d.finalize()
-		return
-	}
-	d.status = DLRunning
-	d.mu.Unlock()
-	d.svc.Invalidate()
-	go d.run()
-}
-
-// Cancel stops the download. Unlike v1, the partial file and sidecar are
-// deliberately KEPT so the transfer can resume after an app restart; the
-// settings page's "clear cache" button is the explicit discard path. It is a
-// no-op once the file has been renamed into place (done/verifying).
-func (d *Download) Cancel() {
-	d.mu.Lock()
-	if d.status == DLDone || d.status == DLVerifying || d.status == DLCancelled {
-		d.mu.Unlock()
-		return
-	}
-	d.status = DLCancelled
-	cancel := d.cancel
-	c := d.done
+	cancel, finished := d.cancel, d.done
 	d.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	if c != nil {
-		<-c
+	if finished != nil {
+		<-finished
 	}
 	d.svc.Invalidate()
 }
 
-// fail records a failure. The message is stored as an i18n key plus
-// arguments and rendered on demand, so a language switch after the failure
-// still shows the correct text.
+func (d *Download) Pause() { d.stop(DLPaused) }
+
+// Cancel retains payloads and joins transfer, verification, and checkpointing.
+func (d *Download) Cancel() { d.stop(DLCancelled) }
+
 func (d *Download) fail(key string, args ...any) {
 	d.mu.Lock()
-	d.status = DLError
-	d.errKey = key
-	d.errArgs = args
+	if d.status != DLPaused && d.status != DLCancelled {
+		d.status, d.errKey, d.errArgs = DLError, key, args
+	}
 	d.mu.Unlock()
 	d.svc.Invalidate()
 }
 
-func (d *Download) run() {
-	ctx, cancel := context.WithCancel(context.Background())
-	d.mu.Lock()
-	d.cancel = cancel
-	finished := make(chan struct{})
-	d.done = finished
-	running := d.status == DLRunning
-	done, total := d.Done, d.Total
-	d.mu.Unlock()
+func (d *Download) checkpointLocked() error {
+	d.storage.meta.URL, d.storage.meta.SHA256 = d.URL, d.SHA
+	d.storage.meta.Destination = d.Dest
+	d.storage.meta.Done, d.storage.meta.Total = d.Done, d.Total
+	d.lastCheckpoint = time.Now()
+	return d.storage.save()
+}
+
+func (d *Download) run(ctx context.Context, finished chan struct{}) {
 	defer func() {
-		cancel()
+		d.mu.Lock()
+		var err error
+		if d.status != DLDone {
+			err = d.checkpointLocked()
+		}
+		d.mu.Unlock()
+		if err != nil {
+			d.fail("dl.err.cache", err.Error())
+		}
 		close(finished)
 	}()
-	if !running {
-		return // paused or cancelled before this goroutine started
+	if ctx.Err() != nil {
+		return
 	}
-
-	client := &http.Client{Timeout: 0}
-
-	// Resolve the final URL and the total size on the first run.
-	if total <= 0 && done == 0 {
+	done, err := d.storage.progress()
+	if err != nil {
+		d.fail("dl.cacheUnsafe")
+		return
+	}
+	d.storage.meta.Version = 1
+	if err := d.storage.removeStaging(); err != nil {
+		d.fail("dl.err.cache", err.Error())
+		return
+	}
+	d.storage.meta.Staging = ""
+	client := &http.Client{}
+	total := d.storage.meta.Total
+	if total <= 0 {
 		if n, err := headSize(ctx, client, d.URL); err == nil && n > 0 {
-			d.mu.Lock()
-			d.Total = n
 			total = n
-			d.mu.Unlock()
 		}
 	}
-
-	// Sidecar: persist progress to disk every few seconds so a crash or
-	// app close can resume on the next launch. The defer re-saves the latest
-	// done on exit unless the transfer reached DLDone/DLVerifying (where
-	// finalize already removed the artifacts).
-	meta := &resumeMeta{
-		URL: d.URL, Total: total, Done: done, SHA256: d.SHA,
-		DistroID: d.distroID, Filename: d.Name,
-		StartedAt: time.Now(), LastHeartbeat: time.Now(),
+	if ctx.Err() != nil {
+		return
 	}
-	_ = saveMeta(meta)
-	heartbeatDone := make(chan struct{})
-	defer func() {
-		close(heartbeatDone)
-		if st := d.Status(); st == DLDone || st == DLVerifying {
-			return // finalize cleaned up
-		}
-		d.mu.Lock()
-		meta.Done = d.Done
-		meta.Total = d.Total
-		meta.LastHeartbeat = time.Now()
-		d.mu.Unlock()
-		_ = saveMeta(meta)
-	}()
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-heartbeatDone:
-				return
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				d.mu.Lock()
-				meta.Done = d.Done
-				meta.Total = d.Total
-				meta.LastHeartbeat = time.Now()
-				d.mu.Unlock()
-				_ = saveMeta(meta)
-			}
-		}
-	}()
-
-	// Decide chunked vs single connection: chunk when the user asked for >1
-	// thread, the size is known and worth splitting, and the server advertises
-	// Range support. Otherwise fall through to the proven single connection.
-	// Each .part.N chunk resumes from its own file size, so restart-after-crash
-	// resume works without a sidecar chunk-offset array.
-	if d.threads > 1 && total >= 5<<20 {
+	// An existing single file stays single; an existing layout stays fixed.
+	if !d.storage.hasPayload() && len(d.storage.meta.Segments) == 0 && d.threads > 1 && total >= 5<<20 {
 		if ok, err := serverSupportsRanges(ctx, client, d.URL); err == nil && ok {
-			d.runChunked(ctx, client, total)
-			return
+			d.storage.setSegments(total, d.threads)
 		}
 	}
-
+	d.mu.Lock()
+	d.Done, d.Total = done, total
+	err = d.checkpointLocked()
+	d.mu.Unlock()
+	if err != nil {
+		d.fail("dl.err.cache", err.Error())
+		return
+	}
+	if total > 0 && done == total {
+		d.finalizeContext(ctx)
+		return
+	}
+	if len(d.storage.meta.Segments) > 0 {
+		d.runChunked(ctx, client)
+		return
+	}
 	d.runSingle(ctx, client, done, total)
 }
 
-// finalize renames the completed partial file into place and verifies the
-// SHA-256 when the source provides one. It runs on a background goroutine
-// because verifying a multi-GB ISO takes a while.
-func (d *Download) finalize() {
-	// On Windows os.Rename fails when the target exists; a same-named file
-	// is by definition a previous copy of this ISO, so replace it.
-	os.Remove(d.Dest)
-	if err := os.Rename(d.Part, d.Dest); err != nil {
-		d.fail("dl.err.rename", err.Error())
-		return
-	}
-	d.verifyFinal()
-}
-
-// verifyFinal runs the SHA-256 check (when configured) on the already-in-place
-// d.Dest file: the single-part path has just renamed d.Part into it, and the
-// chunked path has already merged the .part.N files into it. On success the
-// cache artifacts are removed.
-func (d *Download) verifyFinal() {
-	d.mu.Lock()
-	d.status = DLVerifying
-	d.mu.Unlock()
-	d.svc.Invalidate()
-
-	if d.SHA == "" {
-		d.mu.Lock()
-		d.status = DLDone
-		d.mu.Unlock()
-		d.svc.Invalidate()
-		d.removeCacheArtifacts()
-		return
-	}
-	ok, verr := verifySHA256(d.Dest, d.SHA)
-	if verr != nil {
-		d.fail("dl.err.verify", verr.Error())
-		return
-	}
-	if !ok {
-		// Checksum mismatch: the renamed file is corrupt. Drop it, reset
-		// counters so "retry" starts a clean download, and remove the sidecar
-		// so a restart does not re-verify the same corrupt bytes.
-		os.Remove(d.Dest)
-		d.removeCacheArtifacts()
-		d.mu.Lock()
-		d.verified = &ok
-		d.status = DLError
-		d.errKey, d.errArgs = "dl.err.checksum", nil
-		d.Done, d.Total = 0, 0
-		d.mu.Unlock()
-		d.svc.Invalidate()
-		return
-	}
-	d.mu.Lock()
-	d.verified = &ok
-	d.status = DLDone
-	d.mu.Unlock()
-	d.svc.Invalidate()
-	d.removeCacheArtifacts()
-}
-
-// advance updates downloaded bytes and the smoothed speed.
-func (d *Download) advance(n int64) {
+// advance records only bytes successfully written and throttles checkpointing
+// and repaints. Chunk workers share the same lock.
+func (d *Download) advance(n int64) error {
 	d.mu.Lock()
 	d.Done += n
 	now := time.Now()
@@ -405,31 +284,17 @@ func (d *Download) advance(n int64) {
 		}
 		d.lastT, d.lastDone = now, d.Done
 	}
-	// Throttle repaints to ~10 Hz. Guard lastPaint under the lock because the
-	// chunked path calls advance from N parallel goroutines.
-	paint := now
-	repaint := paint.Sub(d.lastPaint) >= 100*time.Millisecond
+	var err error
+	if now.Sub(d.lastCheckpoint) >= 5*time.Second {
+		err = d.checkpointLocked()
+	}
+	repaint := now.Sub(d.lastPaint) >= 100*time.Millisecond
 	if repaint {
-		d.lastPaint = paint
+		d.lastPaint = now
 	}
 	d.mu.Unlock()
 	if repaint {
 		d.svc.Invalidate()
 	}
-}
-
-// probeClient/headSize/respStatus live in probe.go.
-
-func verifySHA256(path, want string) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return false, err
-	}
-	got := hex.EncodeToString(h.Sum(nil))
-	return got == want, nil
+	return err
 }

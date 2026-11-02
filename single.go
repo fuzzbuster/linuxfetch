@@ -6,120 +6,92 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"time"
 )
 
-// runSingle transfers the file over a single HTTP connection, resuming from
-// done when the server honors Range. It is the fallback when the server does
-// not advertise range support, the file is too small to split, or the user
-// configured one thread.
+// runSingle resumes from the validated on-disk size. If a server ignores
+// Range, the same payload is restarted with a truncating open.
 func (d *Download) runSingle(ctx context.Context, client *http.Client, done, total int64) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.URL, nil)
 	if err != nil {
-		if ctx.Err() != nil {
-			return
-		}
 		d.fail("dl.err.request", err.Error())
 		return
 	}
 	req.Header.Set("User-Agent", "LinuxFetch/1.0")
 	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Accept-Encoding", "identity")
 	if done > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", done))
 	}
-
 	resp, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil { // paused or cancelled
-			return
-		}
 		d.fail("dl.err.requestFailed", err.Error())
 		return
 	}
 	defer resp.Body.Close()
-
-	switch {
-	case resp.StatusCode == http.StatusOK:
-		// Server ignored the Range header; restart from zero.
-		d.mu.Lock()
-		d.Done = 0
+	switch resp.StatusCode {
+	case http.StatusOK:
 		done = 0
-		d.mu.Unlock()
-		os.Truncate(d.Part, 0)
-		if total <= 0 {
+		if resp.ContentLength >= 0 {
 			total = resp.ContentLength
-			d.mu.Lock()
-			d.Total = total
-			d.mu.Unlock()
 		}
-	case resp.StatusCode == http.StatusPartialContent:
-		// continuing from done
-	default:
-		if ctx.Err() != nil {
+	case http.StatusPartialContent:
+		if total <= 0 {
+			var start, end int64
+			if _, err := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/%d", &start, &end, &total); err != nil {
+				d.fail("dl.err.read", err.Error())
+				return
+			}
+		}
+		if err := validateRange(resp, done, total-1, total); err != nil {
+			d.fail("dl.err.read", err.Error())
 			return
 		}
+	default:
 		d.fail("dl.err.server", resp.Status)
 		return
 	}
-
+	if ctx.Err() != nil {
+		return
+	}
 	fflag := os.O_CREATE | os.O_WRONLY
 	if done == 0 {
 		fflag |= os.O_TRUNC
 	}
 	f, err := os.OpenFile(d.Part, fflag, 0o644)
 	if err != nil {
-		if ctx.Err() != nil {
-			return
-		}
 		d.fail("dl.err.write", err.Error())
 		return
 	}
+	defer f.Close()
 	if _, err := f.Seek(done, io.SeekStart); err != nil {
-		f.Close()
-		if ctx.Err() != nil {
-			return
-		}
 		d.fail("dl.err.locate", err.Error())
 		return
 	}
-
-	buf := make([]byte, 256*1024)
 	d.mu.Lock()
-	d.lastT, d.lastDone = time.Now(), d.Done
+	d.Done, d.Total = done, total
+	err = d.checkpointLocked()
 	d.mu.Unlock()
-
-	for {
-		n, rerr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, werr := f.Write(buf[:n]); werr != nil {
-				f.Close()
-				if ctx.Err() != nil {
-					return
-				}
-				d.fail("dl.err.writeFail", werr.Error())
-				return
-			}
-			d.advance(int64(n))
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			f.Close()
-			if ctx.Err() != nil {
-				return // paused or cancelled; partial file stays
-			}
-			d.fail("dl.err.read", rerr.Error())
-			return
-		}
+	if err == nil {
+		err = d.copyTransfer(ctx, f, resp.Body)
 	}
-	f.Close()
-
-	// The transfer finished; if the user paused or cancelled in the last
-	// moment, leave the state machine to that action instead of letting a
-	// terminal state race it.
-	if d.Status() != DLRunning {
+	if err == nil {
+		err = f.Close()
+	}
+	if err != nil {
+		d.fail("dl.err.read", err.Error())
 		return
 	}
-	d.finalize()
+	d.mu.Lock()
+	done = d.Done
+	d.mu.Unlock()
+	if total > 0 && done != total {
+		d.fail("dl.err.read", io.ErrUnexpectedEOF.Error())
+		return
+	}
+	if total <= 0 {
+		d.mu.Lock()
+		d.Total = done
+		d.mu.Unlock()
+	}
+	d.finalizeContext(ctx)
 }

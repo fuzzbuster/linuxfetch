@@ -96,12 +96,18 @@ func TestCacheSizeEmpty(t *testing.T) {
 	}
 }
 
-// TestCleanupCompletedResumables drops entries whose final ISO already exists
-// in the save folder with the exact expected size.
-func TestCleanupCompletedResumables(t *testing.T) {
+// Regression: a previous same-sized ISO does not prove an incomplete cache
+// has been published, so startup must preserve both entries and their bytes.
+func TestSameSizedTargetKeepsCache(t *testing.T) {
 	os.RemoveAll(cacheDirOverride)
-	saveDir := t.TempDir()
-	// finished: saveDir has the full-size ISO
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	saveDir := filepath.Join(home, "Downloads")
+	if err := os.Mkdir(saveDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A previous ISO has the expected size but unrelated content.
 	writeSidecar(t, "ubuntu", "done.iso", "https://x", 1000, 1000, false)
 	if err := os.WriteFile(filepath.Join(saveDir, "done.iso"), make([]byte, 1000), 0o644); err != nil {
 		t.Fatal(err)
@@ -110,21 +116,11 @@ func TestCleanupCompletedResumables(t *testing.T) {
 	writeSidecar(t, "ubuntu", "partial.iso", "https://x", 100, 1000, false)
 
 	a := newApp()
-	a.uiSel.saveDir = saveDir
-	a.resumables = nil
-	entries, _ := scanResumables()
-	a.resumables = entries
-	a.cleanupCompletedResumables()
-
-	if len(a.resumables) != 1 {
-		t.Fatalf("got %d resumables, want 1 (partial kept): %+v", len(a.resumables), a.resumables)
+	if len(a.resumables) != 2 {
+		t.Fatalf("got %d resumables, want both caches preserved", len(a.resumables))
 	}
-	if a.resumables[0].Meta.Filename != "partial.iso" {
-		t.Errorf("kept wrong entry: %s", a.resumables[0].Meta.Filename)
-	}
-	// done.iso sidecar + part should be gone
-	if _, err := os.Stat(metaPath("ubuntu", "done.iso")); !os.IsNotExist(err) {
-		t.Error("completed sidecar should be removed")
+	if _, err := os.Stat(metaPath("ubuntu", "done.iso")); err != nil {
+		t.Error("same-sized target must not cause cache deletion")
 	}
 }
 

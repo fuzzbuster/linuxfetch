@@ -24,6 +24,7 @@ LinuxFetch is a native desktop GUI for downloading Linux distribution ISOs, mode
 
 ## Documentation
 
+- Write project documentation in English by default, including agent guidance, glossaries, ADRs, and design documents. Use other languages for explicitly localized documents such as `README_ZH.md`, or when the user requests them.
 - **All markdown files in this repo use `UPPER_SNAKE_CASE` for the base name and lowercase `.md` extension.** Examples: `AGENTS.md`, `README.md`, `README_ZH.md`, `CHANGELOG.md`. No lowercase-base-name markdown files (e.g. `readme.zh.md`) are allowed.
 
 ## Testing

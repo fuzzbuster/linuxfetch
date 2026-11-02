@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -111,31 +111,31 @@ func (a *App) refreshLists() {
 	if a.activeDownload() != nil {
 		a.confirmDiscard = true
 		a.pendingAction = func() {
-			fetchCacheInst.invalidateDistro(d.ID)
-			a.resetLoads() // drop the stale image list while re-fetching
-			a.loadReleases() // ensureSelections re-loads images once releases arrive
+			a.refreshDistroLists(d.ID)
 		}
 		return
 	}
 	if a.currentDownload() != nil {
 		a.clearDownload()
 	}
-	fetchCacheInst.invalidateDistro(d.ID)
-	a.resetLoads() // drop the stale image list while re-fetching
-	a.loadReleases() // ensureSelections re-loads images once releases arrive
+	a.refreshDistroLists(d.ID)
 }
 
-// activeDownload returns the download that is still working (running or
-// paused). Done/error/cancelled downloads have no goroutine to lose, and a
-// verifying download already renamed its file into place, so neither
-// deserves a confirm.
+func (a *App) refreshDistroLists(distroID string) {
+	fetchCacheInst.invalidateDistro(distroID)
+	a.resetLoads()
+	a.loadReleases()
+}
+
+// activeDownload includes assembly and verification, which still own cache
+// files and have not yet published the final ISO.
 func (a *App) activeDownload() *Download {
 	d := a.currentDownload()
 	if d == nil {
 		return nil
 	}
 	switch st := d.Status(); st {
-	case DLRunning, DLPaused:
+	case DLRunning, DLPaused, DLVerifying:
 		return d
 	}
 	return nil
@@ -203,29 +203,27 @@ func (a *App) loadReleases() {
 	})
 }
 
-// ensureSelections runs on the UI thread before the selectors are drawn:
-// it initializes the release/arch selection once the async list arrives,
-// and reports whether either was (re)initialized this frame. It never
-// triggers an image load until the release list is ready, so the loader
-// never runs with an empty release.
+// ensureSelections ensures valid release and architecture selections on the
+// UI thread. It reports changes only when the live release list is ready
+// and non-empty.
 func (a *App) ensureSelections(releases []string, relStatus Status) bool {
 	d := distros[a.uiSel.distroIdx]
-	init := false
+	selectionChanged := false
 	if relStatus == StatusReady && len(releases) > 0 {
 		if !containsString(releases, a.uiSel.release) {
 			a.uiSel.release = releases[0]
 			a.uiSel.releaseDisp = versionDisplay(a.uiSel.release)
-			init = true
+			selectionChanged = true
 		}
 	}
 	if !containsString(d.Archs, a.uiSel.arch) {
 		a.uiSel.arch = d.Archs[0]
-		init = true
+		selectionChanged = true
 	}
 	if relStatus != StatusReady || len(releases) == 0 {
 		return false
 	}
-	return init
+	return selectionChanged
 }
 
 func (a *App) loadImages() {
@@ -283,8 +281,45 @@ func (a *App) chooseSaveDir() {
 		Message:   T("dl.chooseDirMsg"),
 	})
 	if err == nil && len(dirs) > 0 {
-		a.uiSel.saveDir = dirs[0]
+		a.setSaveDir(dirs[0])
 	}
+}
+
+func (a *App) setSaveDir(dir string) {
+	a.uiSel.saveDir = dir
+	img, ok := a.selectedImage()
+	if !ok || a.cfg.effectiveDownloadMode() != DlModeBuiltin {
+		return
+	}
+	e := a.findResumable(distros[a.uiSel.distroIdx].ID, img.Name)
+	if e == nil || e.Problem != "" || e.Meta.URL != img.URL {
+		return
+	}
+	store := storageFromEntry(*e)
+	if err := store.removeStaging(); err != nil {
+		a.toastNow("dl.err.cache", err.Error())
+		return
+	}
+	store.meta.Staging = ""
+	store.meta.Destination = filepath.Join(dir, img.Name)
+	if err := store.save(); err != nil {
+		a.toastNow("dl.err.cache", err.Error())
+		return
+	}
+	e.Meta = store.meta
+}
+
+func (a *App) saveDirForImage(img Image, dl *Download) string {
+	if dl != nil {
+		return filepath.Dir(dl.Dest)
+	}
+	if a.cfg.effectiveDownloadMode() == DlModeBuiltin {
+		e := a.findResumable(distros[a.uiSel.distroIdx].ID, img.Name)
+		if e != nil && e.Problem == "" && e.Meta.URL == img.URL && e.Meta.Destination != "" {
+			return filepath.Dir(e.Meta.Destination)
+		}
+	}
+	return a.uiSel.saveDir
 }
 
 // ---------------------------------------------------------------------------
@@ -328,9 +363,13 @@ func (a *App) cancelDownload() {
 }
 
 func (a *App) clearDownload() {
+	if d := a.currentDownload(); d != nil {
+		d.Cancel()
+	}
 	a.mu.Lock()
 	a.dl = nil
 	a.mu.Unlock()
+	a.resumables, _ = scanResumables()
 }
 
 // ---------------------------------------------------------------------------
@@ -362,21 +401,15 @@ func (a *App) removeResumable(metaPath string) {
 	a.resumables = out
 }
 
-// startResumableDownload begins a download seeded from a sidecar: the new
-// Download starts at sidecar.done and issues a Range request from that offset.
+// startResumableDownload restores the recorded identity, layout and destination.
 func (a *App) startResumableDownload(e *resumeEntry, img Image) {
 	a.mu.Lock()
-	if a.dl != nil {
+	if a.dl != nil || a.extDl != nil || e.Problem != "" || e.Meta.URL != img.URL {
 		a.mu.Unlock()
 		return
 	}
-	d := newDownload(img, a.uiSel.saveDir, a.svc, e.Meta.DistroID)
+	d := restoreDownload(*e, img, a.uiSel.saveDir, a.svc)
 	d.threads = a.cfg.effectiveThreads()
-	d.Done = e.Meta.Done
-	d.Total = e.Meta.Total
-	if d.SHA == "" {
-		d.SHA = e.Meta.SHA256
-	}
 	a.removeResumable(e.MetaPath)
 	a.dl = d
 	a.banner = ""
@@ -384,17 +417,16 @@ func (a *App) startResumableDownload(e *resumeEntry, img Image) {
 	d.Start()
 }
 
-// considerResumable is called from the detail card when no download is
-// active. It matches the selected image against the cache: a matching URL
-// yields a one-shot hook that starts the resumed download; a changed URL arms
-// the stale-source modal (once per entry per session).
+// considerResumable opens the stale-source modal when a cached partial's URL
+// differs from the selected image. Matching URLs remain available for the
+// detail card's resume button.
 func (a *App) considerResumable(distroID string, img Image) {
 	e := a.findResumable(distroID, img.Name)
 	if e == nil || a.keptStale[e.MetaPath] {
 		return
 	}
-	if e.Meta.URL == img.URL {
-		return // the detail card renders the resume affordance; the button calls startResumableDownload
+	if e.Meta.URL == img.URL && e.Problem == "" {
+		return
 	}
 	if a.stalePrompt == nil {
 		pct := 0
@@ -413,8 +445,10 @@ func (a *App) discardStaleEntry() {
 		return
 	}
 	e := a.stalePrompt.entry
-	os.Remove(e.PartPath)
-	os.Remove(e.MetaPath)
+	if err := storageFromEntry(e).discard(); err != nil {
+		a.toastNow("dl.err.cache", err.Error())
+		return
+	}
 	a.removeResumable(e.MetaPath)
 	a.stalePrompt = nil
 	a.staleOpen = false
@@ -428,9 +462,9 @@ func (a *App) keepStaleEntry() {
 		return
 	}
 	e := a.stalePrompt.entry
-	if m, err := loadMeta(e.MetaPath); err == nil {
-		m.Kept = true
-		_ = saveMeta(m)
+	if err := storageFromEntry(e).keep(); err != nil {
+		a.toastNow("dl.err.cache", err.Error())
+		return
 	}
 	a.keptStale[e.MetaPath] = true
 	a.removeResumable(e.MetaPath)

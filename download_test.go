@@ -169,11 +169,15 @@ func TestDownloadChecksumMismatch(t *testing.T) {
 	}
 }
 
-// TestDownloadPauseThenCancel ensures Cancel removes the partial file.
+// TestDownloadPauseThenCancel ensures Cancel retains actual cache data.
 func TestDownloadPauseThenCancel(t *testing.T) {
 	data := make([]byte, 8<<20)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/y.iso", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+			return
+		}
 		const chunk = 256 << 10
 		for i := 0; i < len(data); i += chunk {
 			end := i + chunk
@@ -195,13 +199,28 @@ func TestDownloadPauseThenCancel(t *testing.T) {
 	dir := t.TempDir()
 	dl := newDownload(Image{Name: "y.iso", URL: "http://" + ln.Addr().String() + "/y.iso"}, dir, noopServices{}, "ubuntu")
 	dl.Start()
-	time.Sleep(200 * time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		done, _, _, _, _ := dl.progress()
+		if done > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			dl.Cancel()
+			t.Fatal("no payload received before pause")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	dl.Pause()
 	dl.Cancel()
 	if dl.Status() != DLCancelled {
 		t.Fatalf("status = %v, want cancelled after cancel", dl.Status())
 	}
-	if _, err := os.Stat(filepath.Join(dir, "y.iso.part")); !os.IsNotExist(err) {
-		t.Fatal(".part file should be removed after cancel")
+	if st, err := os.Stat(dl.Part); err != nil || st.Size() == 0 {
+		t.Fatalf("cancel must retain the cache payload: %v", err)
+	}
+	if _, err := os.Stat(dl.storage.metaFile); err != nil {
+		t.Fatalf("cancel must retain the checkpoint: %v", err)
 	}
 }
 

@@ -9,13 +9,6 @@ import (
 	"sync"
 )
 
-// ---------------------------------------------------------------------------
-// Concurrent chunked download (N-way Range).
-// ---------------------------------------------------------------------------
-
-// serverSupportsRanges probes whether the server advertises byte-range
-// support via a HEAD request. Used to decide between the chunked multi-
-// connection path and the single-connection fallback.
 func serverSupportsRanges(ctx context.Context, client *http.Client, url string) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
 	if err != nil {
@@ -30,155 +23,134 @@ func serverSupportsRanges(ctx context.Context, client *http.Client, url string) 
 	return resp.Header.Get("Accept-Ranges") == "bytes", nil
 }
 
-// chunkPath returns the partial-file path for segment i: <part>.i.
-func (d *Download) chunkPath(i int) string {
-	return fmt.Sprintf("%s.%d", d.Part, i)
-}
+func (d *Download) chunkPath(i int) string { return d.storage.chunkPath(i) }
 
-// runChunked downloads total bytes using up to d.threads parallel Range
-// connections, each writing its own .part.N file. Each segment resumes from
-// its existing on-disk size, so a pause/cancel/restart continues from where
-// the bytes landed rather than restarting the whole file.
-func (d *Download) runChunked(ctx context.Context, client *http.Client, total int64) {
-	n := d.threads
-	// Keep each segment at least 1 MiB; shrink the fan-out for small files.
-	for n > 1 && total/int64(n) < 1<<20 {
-		n--
-	}
-	type seg struct{ start, end int64 }
-	segs := make([]seg, n)
-	base := total / int64(n)
-	for i := 0; i < n; i++ {
-		segs[i].start = int64(i) * base
-		segs[i].end = segs[i].start + base - 1
-	}
-	segs[n-1].end = total - 1
-
-	// Seed the progress bar from existing chunk bytes (resume after restart).
-	var seed int64
+// runChunked uses the recorded intervals with the current connection limit.
+func (d *Download) runChunked(ctx context.Context, client *http.Client) {
+	segs := d.storage.meta.Segments
+	workers := max(1, min(d.threads, len(segs)))
+	jobs := make(chan int, len(segs))
 	for i := range segs {
-		if st, err := os.Stat(d.chunkPath(i)); err == nil {
-			seed += st.Size()
-		}
+		jobs <- i
 	}
-	d.mu.Lock()
-	d.Done = seed
-	d.mu.Unlock()
-
+	close(jobs)
 	var wg sync.WaitGroup
-	errs := make(chan error, n)
-	for i := range segs {
+	errs := make(chan error, len(segs))
+	for range workers {
 		wg.Add(1)
-		go func(i int, s seg) {
+		go func() {
 			defer wg.Done()
-			partI := d.chunkPath(i)
-			offset := s.start
-			if st, err := os.Stat(partI); err == nil {
-				offset = s.start + st.Size()
-			}
-			if offset > s.end {
-				errs <- nil
-				return // segment already complete
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.URL, nil)
-			if err != nil {
-				errs <- err
-				return
-			}
-			req.Header.Set("User-Agent", "LinuxFetch/1.0")
-			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, s.end))
-			resp, err := client.Do(req)
-			if err != nil {
+			for i := range jobs {
 				if ctx.Err() != nil {
-					errs <- ctx.Err()
 					return
 				}
-				errs <- err
-				return
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusPartialContent {
-				errs <- fmt.Errorf("unexpected status %s for range request", resp.Status)
-				return
-			}
-			f, err := os.OpenFile(partI, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-			if err != nil {
-				errs <- err
-				return
-			}
-			defer f.Close()
-			buf := make([]byte, 256*1024)
-			for {
-				rd, rerr := resp.Body.Read(buf)
-				if rd > 0 {
-					if _, werr := f.Write(buf[:rd]); werr != nil {
-						if ctx.Err() != nil {
-							errs <- ctx.Err()
-							return
-						}
-						errs <- werr
-						return
-					}
-					d.advance(int64(rd))
-				}
-				if rerr == io.EOF {
-					break
-				}
-				if rerr != nil {
-					if ctx.Err() != nil {
-						errs <- ctx.Err()
-						return
-					}
-					errs <- rerr
-					return
+				if err := d.transferSegment(ctx, client, i, segs[i]); err != nil {
+					errs <- err
 				}
 			}
-			errs <- nil
-		}(i, segs[i])
+		}()
 	}
 	wg.Wait()
 	close(errs)
-	var firstErr error
-	for e := range errs {
-		if e != nil && firstErr == nil {
-			firstErr = e
-		}
-	}
 	if ctx.Err() != nil {
-		return // paused/cancelled; chunks stay on disk for resume
-	}
-	if firstErr != nil {
-		d.fail("dl.err.requestFailed", firstErr.Error())
 		return
 	}
-	if err := d.mergeChunks(n); err != nil {
-		d.fail("dl.err.write", err.Error())
+	for err := range errs {
+		d.fail("dl.err.requestFailed", err.Error())
 		return
 	}
-	d.verifyFinal()
+	d.finalizeContext(ctx)
 }
 
-// mergeChunks concatenates the .part.N segments in order into d.Dest and
-// removes the segment files. The destination is truncated first.
-func (d *Download) mergeChunks(n int) error {
-	os.Remove(d.Dest)
-	out, err := os.OpenFile(d.Dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+// validateRange rejects shifted or truncated responses before appending bytes.
+func validateRange(resp *http.Response, start, end, total int64) error {
+	var gotStart, gotEnd, gotTotal int64
+	n, err := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/%d", &gotStart, &gotEnd, &gotTotal)
+	if resp.StatusCode != http.StatusPartialContent || err != nil || n != 3 ||
+		gotStart != start || gotEnd != end || gotTotal != total {
+		return fmt.Errorf("unexpected range response: %s (%s)", resp.Status, resp.Header.Get("Content-Range"))
+	}
+	if resp.ContentLength >= 0 && resp.ContentLength != end-start+1 {
+		return fmt.Errorf("unexpected range length %d", resp.ContentLength)
+	}
+	return nil
+}
+
+func (d *Download) transferSegment(ctx context.Context, client *http.Client, i int, seg downloadSegment) error {
+	path := d.chunkPath(i)
+	size, err := payloadSize(path)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-	buf := make([]byte, 256*1024)
-	for i := 0; i < n; i++ {
-		in, err := os.Open(d.chunkPath(i))
-		if err != nil {
-			return err
-		}
-		if _, err := io.CopyBuffer(out, in, buf); err != nil {
-			in.Close()
-			return err
-		}
-		in.Close()
-		os.Remove(d.chunkPath(i))
+	offset := seg.Start + size
+	if offset == seg.End+1 {
+		return nil
 	}
-	return nil
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.URL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "LinuxFetch/1.0")
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, seg.End))
+	req.Header.Set("Accept-Encoding", "identity")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	d.mu.Lock()
+	total := d.Total
+	d.mu.Unlock()
+	if err := validateRange(resp, offset, seg.End, total); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	remaining := seg.End - offset + 1
+	if err := d.copyTransfer(ctx, f, io.LimitReader(resp.Body, remaining)); err != nil {
+		return err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Size() != seg.End-seg.Start+1 {
+		return io.ErrUnexpectedEOF
+	}
+	var extra [1]byte
+	if n, err := resp.Body.Read(extra[:]); n != 0 || err != io.EOF {
+		return fmt.Errorf("range response exceeds its boundary")
+	}
+	return f.Close()
+}
+
+func (d *Download) copyTransfer(ctx context.Context, out io.Writer, in io.Reader) error {
+	buf := make([]byte, 256<<10)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, rerr := in.Read(buf)
+		if n > 0 {
+			written, err := out.Write(buf[:n])
+			if progressErr := d.advance(int64(written)); err == nil {
+				err = progressErr
+			}
+			if err != nil {
+				return err
+			}
+			if written != n {
+				return io.ErrShortWrite
+			}
+		}
+		if rerr == io.EOF {
+			return nil
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
 }

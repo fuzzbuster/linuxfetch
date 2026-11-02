@@ -199,8 +199,8 @@ func (a *App) detailAndDownload(c *ui.Context, im Image, dl *Download) {
 		// ------------------------------------------------ save location
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, T("status.saveTo")).FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, a.uiSel.saveDir).FontSize(12).Grow(1).MaxLines(1).Ellipsis("…")
-			if ui.Button(c.Key("savedir"), T("btn.change")).Clicked() {
+			ui.Text(c, a.saveDirForImage(im, dl)).FontSize(12).Grow(1).MaxLines(1).Ellipsis("…")
+			if ui.Button(c.Key("savedir"), T("btn.change")).Disabled(dl != nil).Clicked() {
 				a.chooseSaveDir()
 			}
 		})
@@ -212,7 +212,7 @@ func (a *App) detailAndDownload(c *ui.Context, im Image, dl *Download) {
 			distroID := distros[a.uiSel.distroIdx].ID
 			a.considerResumable(distroID, im)
 			e := a.findResumable(distroID, im.Name)
-			resumeMatch := e != nil && e.Meta.URL == im.URL && !a.keptStale[e.MetaPath]
+			resumeMatch := e != nil && e.Problem == "" && e.Meta.URL == im.URL && !a.keptStale[e.MetaPath]
 
 			mode := a.cfg.effectiveDownloadMode()
 			// Resume only applies to the built-in engine's partial sidecars;

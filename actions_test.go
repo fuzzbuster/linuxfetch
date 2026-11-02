@@ -25,15 +25,14 @@ func TestRefreshClearsStaleLists(t *testing.T) {
 	}
 }
 
-// TestFinalizeReplacesExisting covers the cross-platform rename: Windows
-// os.Rename refuses to overwrite, so a pre-existing same-named file (a
-// previous copy of the ISO) must be replaced instead of failing the download.
+// TestFinalizeReplacesExisting guards publication over a previous ISO without
+// deleting that ISO before the new payload is ready.
 func TestFinalizeReplacesExisting(t *testing.T) {
 	dir := t.TempDir()
 	d := newDownload(Image{
 		Name: "ubuntu-test.iso",
 		URL:  "https://example.invalid/ubuntu-test.iso",
-		Size: 1234,
+		Size: int64(len("complete-data")),
 	}, dir, noopServices{}, "ubuntu")
 	// The engine normally creates this dir via saveMeta at run() start; the
 	// test bypasses run() and writes the part directly, so make it here.
