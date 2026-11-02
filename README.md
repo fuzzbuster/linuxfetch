@@ -46,6 +46,14 @@ Version / image directories on mirrors are isomorphic with the official sources 
 
 Each distro carries a built-in reference list (current stable versions at the time of writing), used automatically when the live list is unavailable:
 
+`scripts/update_references.py` reads shared MirrorZ / `isoinfo.json` ISO indexes from USTC and TUNA first. Source URLs and per-distro filename rules, version limits and aliases are configured in `distros.json` (`referenceSources` / `referenceUpdate`). Distros absent from the indexes use their official JSON API or a verified ISO directory. Partial indexes retain existing references to avoid losing newer versions when a mirror lags; failed discovery keeps that distro's list. The updater only writes changed reference arrays and preserves the rest of the file's formatting.
+
+```sh
+python3 scripts/update_references.py --dry-run  # Preview live changes without writing
+python3 scripts/update_references.py            # Refresh the embedded reference data
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
+```
+
 | Distro | Reference versions |
 | --- | --- |
 | Ubuntu | 26.10 · 26.04.1 · 24.04.5 · 22.04.5 |
@@ -111,7 +119,8 @@ i18n.go          UI strings for zh/en, T()/Tf()/Errf(), version display localiza
 sources.go       shared Image/Distro types + probing helpers
 ubuntu.go …      per-distro source fetchers (one file per distro + major_shared.go)
 distros.go       distro registry built from distros.json via go:embed
-distros.json     JSON configuration: origins, mirror paths, reference versions
+distros.json     JSON configuration: origins, mirror paths, reference versions and update policies
+scripts/         reference updater (shared ISO indexes + official fallback) and its tests
 mirrors.go       mirror registry: site roots + combined-URL logic + dropdown options
 download.go      download engine (Range resume + SHA-256 verify + speed/ETA)
 parse.go         HTML listing parsing (fixed-layout), checksum parsing, version sort, formatting

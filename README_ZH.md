@@ -46,6 +46,14 @@ English version: [README.md](README.md)。
 
 每个发行版内置一份**参考版本列表**（来自各官方源的当前稳定版本），当在线版本列表获取失败或站点改版无版本目录时自动使用，并在界面标注「参考版本」：
 
+`scripts/update_references.py` 优先读取 USTC、TUNA 提供的通用 MirrorZ / `isoinfo.json` ISO 索引。数据源地址、各发行版的文件名匹配规则、版本保留数量和别名统一配置在 `distros.json` 的 `referenceSources` / `referenceUpdate` 中。索引未覆盖的发行版使用官方 JSON API 或经 ISO 内容验证的目录补充；部分索引会保留已有参考版本，避免镜像同步滞后导致版本丢失或回退，获取失败则保留该发行版的原列表。脚本只写入发生变化的参考版本数组，保留文件其他内容的排版。
+
+```sh
+python3 scripts/update_references.py --dry-run  # 预览在线更新结果，不写入文件
+python3 scripts/update_references.py            # 刷新内置参考数据
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
+```
+
 | 发行版 | 参考版本 |
 | --- | --- |
 | Ubuntu | 26.10 · 26.04.1 · 24.04.5 · 22.04.5 |
@@ -111,7 +119,8 @@ i18n.go          中英文文案键表：T()/Tf()/Errf()、版本显示本地化
 sources.go       共享 Image/Distro 类型 + 探测工具
 ubuntu.go …      按发行版拆分（每发行版一个文件 + major_shared.go）
 distros.go       由 distros.json 经 go:embed 构造发行版注册表
-distros.json     JSON 配置：官方源、镜像路径、参考版本
+distros.json     JSON 配置：官方源、镜像路径、参考版本及更新规则
+scripts/         参考版本更新器（通用 ISO 索引 + 官方源补充）及测试
 mirrors.go       镜像站注册表：站点根 + 组合 URL 逻辑 + 镜像下拉选项
 download.go      下载引擎（Range 续传 + SHA-256 校验 + 速度/ETA）
 parse.go         HTML 列表解析（固定 layout）、校验和解析、版本排序、单位格式化

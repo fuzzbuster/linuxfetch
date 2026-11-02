@@ -1,4 +1,8 @@
 {
+  "referenceSources": [
+    "https://mirrors.ustc.edu.cn/static/json/mirrorz.json",
+    "https://mirrors.tuna.tsinghua.edu.cn/static/status/isoinfo.json"
+  ],
   "distros": [
     {
       "id": "ubuntu",
@@ -14,6 +18,15 @@
         "volces": "ubuntu-releases"
       },
       "referenceVersions": ["26.10", "26.04.1", "24.04.5", "22.04.5"],
+      "referenceUpdate": {
+        "filePattern": "ubuntu-(\\d+\\.\\d+(?:\\.\\d+)*)-.*\\.iso",
+        "limit": 4,
+        "fallback": {
+          "type": "directory",
+          "pattern": "(\\d+\\.\\d+(?:\\.\\d+)*)",
+          "imagePath": "{version}/"
+        }
+      },
       "releases": "ubuntuReleases",
       "images": "ubuntuImages"
     },
@@ -32,6 +45,16 @@
         "volces": "debian"
       },
       "referenceVersions": ["current", "13.7.0"],
+      "referenceUpdate": {
+        "filePattern": "debian(?:-live)?-(\\d+\\.\\d+\\.\\d+)-.*\\.iso",
+        "limit": 2,
+        "prepend": ["current"],
+        "fallback": {
+          "type": "directory",
+          "pattern": "(\\d+\\.\\d+\\.\\d+)",
+          "imagePath": "{version}/amd64/iso-cd/"
+        }
+      },
       "releases": "debianReleases",
       "images": "debianImages"
     },
@@ -50,6 +73,11 @@
         "volces": "fedora/linux/releases"
       },
       "referenceVersions": ["44", "43", "42"],
+      "referenceUpdate": {
+        "filePattern": "Fedora-.*-(\\d+)-\\d+(?:\\.\\d+)*\\.iso",
+        "limit": 3,
+        "fallback": {"type": "json", "artifactField": "link"}
+      },
       "releases": "fedoraReleases",
       "images": "fedoraImages"
     },
@@ -67,6 +95,13 @@
         "tencent": "archlinux/iso"
       },
       "referenceVersions": ["2026.10.01", "2026.09.01", "latest"],
+      "referenceUpdate": {
+        "names": ["archlinux"],
+        "filePattern": "archlinux-(\\d{4}\\.\\d{2}\\.\\d{2})-.*\\.iso",
+        "limit": 2,
+        "append": ["latest"],
+        "fallback": {"type": "json", "items": "releases", "artifactField": "iso_url"}
+      },
       "releases": "archReleases",
       "images": "archImages"
     },
@@ -85,6 +120,16 @@
         "volces": "opensuse/distribution/leap"
       },
       "referenceVersions": ["Tumbleweed", "16.1", "15.6"],
+      "referenceUpdate": {
+        "filePattern": "openSUSE-Leap-(\\d+\\.\\d+)-.*\\.iso",
+        "limit": 2,
+        "prepend": ["Tumbleweed"],
+        "fallback": {
+          "type": "directory",
+          "pattern": "(\\d+\\.\\d+)",
+          "imagePath": "{version}/iso/"
+        }
+      },
       "releases": "opensuseReleases",
       "images": "opensuseImages"
     },
@@ -100,6 +145,16 @@
         "ustc": "linuxmint-cd/stable"
       },
       "referenceVersions": ["22.3", "22.2", "22.1"],
+      "referenceUpdate": {
+        "names": ["linuxmint"],
+        "filePattern": "linuxmint-(\\d+\\.\\d+)-.*\\.iso",
+        "limit": 3,
+        "fallback": {
+          "type": "directory",
+          "pattern": "(\\d+\\.\\d+)",
+          "imagePath": "{version}/"
+        }
+      },
       "releases": "mintReleases",
       "images": "mintImages"
     },
@@ -117,6 +172,16 @@
         "tencent": "kali-images"
       },
       "referenceVersions": ["kali-2026.3", "kali-2026.2"],
+      "referenceUpdate": {
+        "filePattern": "kali-linux-(\\d{4}\\.\\d+)-.*\\.iso",
+        "limit": 2,
+        "versionPrefix": "kali-",
+        "fallback": {
+          "type": "directory",
+          "pattern": "kali-(\\d{4}\\.\\d+)",
+          "imagePath": "kali-{version}/"
+        }
+      },
       "releases": "kaliReleases",
       "images": "kaliImages"
     },
@@ -133,6 +198,15 @@
         "tencent": "rocky"
       },
       "referenceVersions": ["10.2", "9.8", "8.10"],
+      "referenceUpdate": {
+        "filePattern": "Rocky-(\\d+(?:\\.\\d+)*)-.*\\.iso",
+        "limit": 3,
+        "fallback": {
+          "type": "directory",
+          "pattern": "(\\d+(?:\\.\\d+)*)",
+          "imagePath": "{version}/isos/x86_64/"
+        }
+      },
       "releases": "majorDirsReleases",
       "images": "rockyImages"
     },
@@ -149,6 +223,15 @@
         "volces": "almalinux"
       },
       "referenceVersions": ["10.2", "9.8", "8.10"],
+      "referenceUpdate": {
+        "filePattern": "AlmaLinux-(\\d+(?:\\.\\d+)*)-.*\\.iso",
+        "limit": 3,
+        "fallback": {
+          "type": "directory",
+          "pattern": "(\\d+(?:\\.\\d+)*)",
+          "imagePath": "{version}/isos/x86_64/"
+        }
+      },
       "releases": "majorDirsReleases",
       "images": "almaImages"
     },
@@ -166,6 +249,16 @@
         "volces": "centos-stream"
       },
       "referenceVersions": ["10", "9"],
+      "referenceUpdate": {
+        "names": ["CentOS"],
+        "filePattern": "CentOS-Stream-(\\d+)-.*\\.iso",
+        "limit": 2,
+        "fallback": {
+          "type": "directory",
+          "pattern": "(\\d+)-stream",
+          "imagePath": "{version}-stream/BaseOS/x86_64/iso/"
+        }
+      },
       "releases": "centosReleases",
       "images": "centosImages"
     }

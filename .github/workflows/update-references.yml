@@ -1,7 +1,7 @@
 name: Update references
 
-# Refresh Distro.ReferenceVersions from the live official sources. The script
-# only rewrites distros it could verify, so a failing source keeps its
+# Refresh Distro.ReferenceVersions from shared ISO indexes and official sources.
+# Only successful discovery refreshes a distro, so a failing source keeps its
 # current list. The result lands as a pull request for review — merge it only
 # after confirming the changes (e.g. `go test -tags live -run
 # TestLiveReferenceVersions -v .`) on a network where the sources respond.
@@ -23,6 +23,8 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
+      - name: Test reference updater
+        run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
       - name: Refresh reference versions
         run: python3 scripts/update_references.py
       - name: Create pull request
@@ -32,8 +34,8 @@ jobs:
           branch: chore/refresh-references
           title: "chore(references): refresh distro reference versions"
           body: |
-            Automated refresh of `Distro.ReferenceVersions` from the live official
-            sources (weekly cron / manual dispatch).
+            Automated refresh of `Distro.ReferenceVersions` from shared MirrorZ /
+            isoinfo indexes and official sources (weekly cron / manual dispatch).
 
             Please review the diff and verify the changed versions still resolve
             images before merging.
