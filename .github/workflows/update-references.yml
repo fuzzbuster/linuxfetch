@@ -1,0 +1,40 @@
+name: Update references
+
+# Refresh Distro.ReferenceVersions from the live official sources. The script
+# only rewrites distros it could verify, so a failing source keeps its
+# current list. The result lands as a pull request for review — merge it only
+# after confirming the changes (e.g. `go test -tags live -run
+# TestLiveReferenceVersions -v .`) on a network where the sources respond.
+#
+# This is the counterpart of the preconfigured combined-URL mirror scheme:
+# no dynamic mirror-list fetching at runtime, but the baked-in references
+# stay fresh on a schedule.
+
+on:
+  schedule:
+    - cron: "0 3 * * 1" # Mondays 03:00 UTC
+  workflow_dispatch:
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Refresh reference versions
+        run: python3 scripts/update_references.py
+      - name: Create pull request
+        uses: peter-evans/create-pull-request@v6
+        with:
+          commit-message: "chore(references): refresh distro reference versions"
+          branch: chore/refresh-references
+          title: "chore(references): refresh distro reference versions"
+          body: |
+            Automated refresh of `Distro.ReferenceVersions` from the live official
+            sources (weekly cron / manual dispatch).
+
+            Please review the diff and verify the changed versions still resolve
+            images before merging.
+          delete-branch: true

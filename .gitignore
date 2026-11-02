@@ -1,0 +1,17 @@
+# Build artifacts
+build/
+
+# macOS
+.DS_Store
+
+# Download leftovers
+*.part
+
+# Packaging caches
+dist/
+
+# Dev-run binary
+/linuxfetch
+
+# Generated UI previews
+/docs/previews/

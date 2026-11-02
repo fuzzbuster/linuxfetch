@@ -1,0 +1,173 @@
+{
+  "distros": [
+    {
+      "id": "ubuntu",
+      "name": "Ubuntu",
+      "home": "https://ubuntu.com/download",
+      "origin": "https://releases.ubuntu.com/",
+      "archs": ["amd64", "arm64"],
+      "mirrorPaths": {
+        "tuna": "ubuntu-releases",
+        "aliyun": "ubuntu-releases",
+        "ustc": "ubuntu-releases",
+        "huawei": "ubuntu-releases",
+        "volces": "ubuntu-releases"
+      },
+      "referenceVersions": ["26.10", "26.04.1", "24.04.5", "22.04.5"],
+      "releases": "ubuntuReleases",
+      "images": "ubuntuImages"
+    },
+    {
+      "id": "debian",
+      "name": "Debian",
+      "home": "https://www.debian.org/CD/",
+      "origin": "https://cdimage.debian.org/debian-cd/",
+      "archs": ["amd64", "arm64", "i386"],
+      "mirrorPaths": {
+        "tuna": "debian-cd",
+        "aliyun": "debian-cd",
+        "ustc": "debian-cd",
+        "huawei": "debian-cd",
+        "tencent": "debian-cd",
+        "volces": "debian"
+      },
+      "referenceVersions": ["current", "13.7.0"],
+      "releases": "debianReleases",
+      "images": "debianImages"
+    },
+    {
+      "id": "fedora",
+      "name": "Fedora",
+      "home": "https://fedoraproject.org/",
+      "origin": "https://getfedora.org/releases.json",
+      "archs": ["x86_64", "aarch64"],
+      "mirrorPaths": {
+        "tuna": "fedora/releases",
+        "aliyun": "fedora/releases",
+        "ustc": "fedora/releases",
+        "huawei": "fedora/releases",
+        "tencent": "fedora/releases",
+        "volces": "fedora/linux/releases"
+      },
+      "referenceVersions": ["44", "43", "42"],
+      "releases": "fedoraReleases",
+      "images": "fedoraImages"
+    },
+    {
+      "id": "arch",
+      "name": "Arch Linux",
+      "home": "https://archlinux.org/download/",
+      "origin": "https://archlinux.org/releng/releases/json/",
+      "archs": ["x86_64"],
+      "mirrorPaths": {
+        "tuna": "archlinux/iso",
+        "aliyun": "archlinux/iso",
+        "ustc": "archlinux/iso",
+        "huawei": "archlinux/iso",
+        "tencent": "archlinux/iso"
+      },
+      "referenceVersions": ["2026.10.01", "2026.09.01", "latest"],
+      "releases": "archReleases",
+      "images": "archImages"
+    },
+    {
+      "id": "opensuse",
+      "name": "openSUSE",
+      "home": "https://get.opensuse.org/",
+      "origin": "https://download.opensuse.org/distribution/leap/",
+      "archs": ["x86_64", "aarch64"],
+      "mirrorPaths": {
+        "tuna": "opensuse/distribution/leap",
+        "aliyun": "opensuse/distribution/leap",
+        "ustc": "opensuse/distribution/leap",
+        "huawei": "opensuse/distribution/leap",
+        "tencent": "opensuse/distribution/leap",
+        "volces": "opensuse/distribution/leap"
+      },
+      "referenceVersions": ["Tumbleweed", "16.1", "15.6"],
+      "releases": "opensuseReleases",
+      "images": "opensuseImages"
+    },
+    {
+      "id": "mint",
+      "name": "Linux Mint",
+      "home": "https://linuxmint.com/download.php",
+      "origin": "https://mirrors.edge.kernel.org/linuxmint/stable/",
+      "archs": ["amd64"],
+      "mirrorPaths": {
+        "aliyun": "linuxmint/stable",
+        "tuna": "linuxmint-cd/stable",
+        "ustc": "linuxmint-cd/stable"
+      },
+      "referenceVersions": ["22.3", "22.2", "22.1"],
+      "releases": "mintReleases",
+      "images": "mintImages"
+    },
+    {
+      "id": "kali",
+      "name": "Kali Linux",
+      "home": "https://www.kali.org/get-kali/",
+      "origin": "https://cdimage.kali.org/kali-images/",
+      "archs": ["amd64", "arm64"],
+      "mirrorPaths": {
+        "tuna": "kali-images",
+        "aliyun": "kali-images",
+        "ustc": "kali-images",
+        "huawei": "kali-images",
+        "tencent": "kali-images"
+      },
+      "referenceVersions": ["kali-2026.3", "kali-2026.2"],
+      "releases": "kaliReleases",
+      "images": "kaliImages"
+    },
+    {
+      "id": "rocky",
+      "name": "Rocky Linux",
+      "home": "https://rockylinux.org/download",
+      "origin": "https://download.rockylinux.org/pub/rocky/",
+      "archs": ["x86_64", "aarch64", "ppc64le", "s390x"],
+      "mirrorPaths": {
+        "aliyun": "rockylinux",
+        "ustc": "rocky",
+        "huawei": "rocky",
+        "tencent": "rocky"
+      },
+      "referenceVersions": ["10.2", "9.8", "8.10"],
+      "releases": "majorDirsReleases",
+      "images": "rockyImages"
+    },
+    {
+      "id": "alma",
+      "name": "AlmaLinux",
+      "home": "https://almalinux.org/get-almalinux/",
+      "origin": "https://repo.almalinux.org/almalinux/",
+      "archs": ["x86_64", "aarch64", "ppc64le", "s390x"],
+      "mirrorPaths": {
+        "aliyun": "almalinux",
+        "huawei": "almalinux",
+        "tencent": "almalinux",
+        "volces": "almalinux"
+      },
+      "referenceVersions": ["10.2", "9.8", "8.10"],
+      "releases": "majorDirsReleases",
+      "images": "almaImages"
+    },
+    {
+      "id": "centos",
+      "name": "CentOS Stream",
+      "home": "https://www.centos.org/download/",
+      "origin": "https://mirror.stream.centos.org/",
+      "archs": ["x86_64", "aarch64", "ppc64le", "s390x"],
+      "mirrorPaths": {
+        "tuna": "centos-stream",
+        "aliyun": "centos-stream",
+        "huawei": "centos-stream",
+        "tencent": "centos-stream",
+        "volces": "centos-stream"
+      },
+      "referenceVersions": ["10", "9"],
+      "releases": "centosReleases",
+      "images": "centosImages"
+    }
+  ]
+}
