@@ -17,7 +17,7 @@
         "huawei": "ubuntu-releases",
         "volces": "ubuntu-releases"
       },
-      "referenceVersions": ["26.10", "26.04.1", "24.04.5", "22.04.5"],
+      "referenceVersions": ["26.10", "26.04.1", "25.10", "24.04.5"],
       "referenceUpdate": {
         "filePattern": "ubuntu-(\\d+\\.\\d+(?:\\.\\d+)*)-.*\\.iso",
         "limit": 4,
@@ -44,7 +44,7 @@
         "tencent": "debian-cd",
         "volces": "debian"
       },
-      "referenceVersions": ["current", "13.7.0"],
+      "referenceVersions": ["current", "13.8.0", "13.7.0"],
       "referenceUpdate": {
         "filePattern": "debian(?:-live)?-(\\d+\\.\\d+\\.\\d+)-.*\\.iso",
         "limit": 2,
@@ -72,7 +72,7 @@
         "tencent": "fedora/releases",
         "volces": "fedora/linux/releases"
       },
-      "referenceVersions": ["44", "43", "42"],
+      "referenceVersions": ["45", "44", "43"],
       "referenceUpdate": {
         "filePattern": "Fedora-.*-(\\d+)-\\d+(?:\\.\\d+)*\\.iso",
         "limit": 3,
@@ -94,7 +94,7 @@
         "huawei": "archlinux/iso",
         "tencent": "archlinux/iso"
       },
-      "referenceVersions": ["2026.10.01", "2026.09.01", "latest"],
+      "referenceVersions": ["2026.12.01", "2026.10.01", "latest"],
       "referenceUpdate": {
         "names": ["archlinux"],
         "filePattern": "archlinux-(\\d{4}\\.\\d{2}\\.\\d{2})-.*\\.iso",
@@ -197,7 +197,7 @@
         "huawei": "rocky",
         "tencent": "rocky"
       },
-      "referenceVersions": ["10.2", "9.8", "8.10"],
+      "referenceVersions": ["10.3", "9.9", "8.10"],
       "referenceUpdate": {
         "filePattern": "Rocky-(\\d+(?:\\.\\d+)*)-.*\\.iso",
         "limit": 3,
@@ -222,7 +222,7 @@
         "tencent": "almalinux",
         "volces": "almalinux"
       },
-      "referenceVersions": ["10.2", "9.8", "8.10"],
+      "referenceVersions": ["10.3", "9.9", "8.10"],
       "referenceUpdate": {
         "filePattern": "AlmaLinux-(\\d+(?:\\.\\d+)*)-.*\\.iso",
         "limit": 3,
